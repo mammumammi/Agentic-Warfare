@@ -9,6 +9,8 @@ char opcode[20],operand[20],label[20];
 int locctr,start,len;
 
 
+int readIns
+
 int main(){
     FILE *lengthFile;
 
@@ -72,9 +74,13 @@ int main(){
         fclose(lengthFile);
     }
 
+    printf("Pass 1 completed successfully!");
+    printf("Program Length:%04X",length);
 
+    fclose(input);
+    fclose(optab);
+    fclose(symtab);
+    fclose(inter);
 
-
-
-
+    return 0;
 }

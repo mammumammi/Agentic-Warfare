@@ -1,0 +1,17 @@
+PENDING USER ACTIONS - Agentic Warfare
+=======================================
+
+1. Create .env from .env.example and fill in:
+   - SEPOLIA_RPC_URL=<your Sepolia RPC URL>
+   - DEPLOYER_PRIVATE_KEY=<funded Sepolia wallet private key>
+   - GEMINI_API_KEY=<for FreeModelAdapter>
+   - ANTHROPIC_API_KEY=<for ClaudeAdapter>
+   - BYOA_ENDPOINT=<optional HTTP endpoint for Bring-Your-Own-Agent>
+   - TACHI_PRIVATE_KEY=<stretch: Schnorr key funded at https://faucet.tachibtc.com/signet>
+
+2. Bloxchain (Sepolia):
+   - Reply "OK" to install @bloxchain/sdk, @bloxchain/contracts, and viem, mint the governed BasicAccount via BasicFactory, deposit bounty, and run ALLOWED + REJECTED/held payout tests.
+   - At submission: complete root FEEDBACK.md and the Bloxchain feedback form.
+
+3. ENS (Sepolia):
+   - Ensure you control a Sepolia ENS name for live agent subname resolution.
