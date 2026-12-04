@@ -15,12 +15,12 @@ int main(){
     input = fopen("input.txt","r");
     optab = fopen("optab.txt","r");
     symtab = fopen("symtab.txt","w");
-    inter - fopen("inter.txt","w");
+    inter = fopen("inter.txt","w");
 
     if (input == NULL || optab == NULL){
         printf("FIle not exists\n");
         return 1;
     }
 
-    
+
 }
