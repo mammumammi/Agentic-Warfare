@@ -22,5 +22,12 @@ int main(){
         return 1;
     }
 
+    if (!readInstruction()){
+        printf("File is empty\n");
+        return 1;
+    }
+
+    
+
 
 }
