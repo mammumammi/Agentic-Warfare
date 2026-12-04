@@ -27,16 +27,54 @@ int main(){
         return 1;
     }
 
-    if (strcmp(label,"START") == 0){
-        locctr = strtol(opcode,NULL,16);
+    if (strcmp(operand,"START") == 0){
+        locctr = (int)strtol(opcode,NULL,16);
         start = locctr;
+
+        fprintf(inter,"%04X\t%s\t%s\t%s",locctr,label,operand,opcode);
+
+        if (!readInstruction()){
+            return 1;
+        }
     }
     else{
         locctr = 0;
         start = 0;
     }
 
-    
+    while(strcmp(opcode,"END") != 0){
+        fprintf(inter,"%04X\t%s\t%s\t%s",locctr,label,operand,opcode);
+
+        writeSymtab(label,locctr);
+
+        if (searchOptab(opcode)) locctr += 3;
+        else if (strcmp(opcode,"WORD") == 0) locctr += 3;
+        else if (strcmp(opcode,"RESW") == 0) locctr += 3*atoi(operand);
+        else if (strcmp(opcode,"RESB") == 0){
+            if (operand[0] == 'C'){
+                locctr += strlen(operand) -3;
+            }
+            else if (operand[0] == 'X'){
+                locctr += (strlen(operand) - 3)/2;
+            }
+        } 
+
+        if (!readInstruction()) break;
+    }
+
+    fprintf(inter,"%04X\t%s\t%s\t%s",locctr,label,operand,opcode);
+    len = locctr - start;
+
+    lengthFile = fopen("length.txt","w");
+    if (lengthFile == NULL){
+        fprintf(lengthFile,"Starting Address: %04X\n",start);
+        fprintf(lengthFile,"Program Length: %04X\n",length);
+        fclose(lengthFile);
+    }
+
+
+
+
 
 
 }
