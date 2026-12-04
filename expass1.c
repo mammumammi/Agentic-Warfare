@@ -9,7 +9,70 @@ char opcode[20],operand[20],label[20];
 int locctr,start,len;
 
 
-int readIns
+int readInstruction(){
+    char line[100];
+
+    if (fgets(line,sizeof(line),input) == NULL) return 0;
+
+    label[0] = '\0';
+    opcode[0] = '\0';
+    operand[0] = '\0';
+
+    if (line[0] == ' ' || line[0] == '\t'){
+        //whitespaces means only two words
+        sscanf(line,"%19s %19s",opcode,operand);
+    }
+    else{
+        //three words
+        sscanf(line,"%19s %19s %19s",label,opcode,operand);
+    }
+
+    return 1;
+}
+
+int searchOptab(char op[]){
+    rewind(optab);
+
+    while (fscanf(optab,"%s %s",code,value) != EOF){
+        if (strcmp(op,code) == 0){
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void searchSymtab(char lab[]){
+    FILE *temp;
+    char sym[20];
+    int addr;
+
+    temp = fopen("symtab.txt","r");
+    if (temp == NULL) return 0;
+
+    while (fscanf(temp,"%s %x",sym,&addr) != EOF){
+        if (strcmp(sym,lab) == 0){
+            fclose(temp);
+            return 1;
+        }
+    }
+
+    fclose(temp);
+    return 0;
+}
+
+void writeSymtab(char lab[], int addr){
+    if (lab[0] != '\0'){
+        fflush(symtab);
+
+        if (searchSymtab(lab)){
+            printf("Duplicate symbol: %s\n",lab);
+            return;
+        }
+
+        fprintf(symtab,"%s\t%04X\n",lab,addr);
+        fflush(symtab);
+    }
+
 
 int main(){
     FILE *lengthFile;
