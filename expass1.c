@@ -27,6 +27,15 @@ int main(){
         return 1;
     }
 
+    if (strcmp(label,"START") == 0){
+        locctr = strtol(opcode,NULL,16);
+        start = locctr;
+    }
+    else{
+        locctr = 0;
+        start = 0;
+    }
+
     
 
 
