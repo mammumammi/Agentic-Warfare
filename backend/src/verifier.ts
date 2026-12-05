@@ -1,7 +1,10 @@
-import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { join, dirname } from "node:path";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 export type VerifyMode = "foundry" | "slither";
 export type Severity = "high" | "medium" | "low" | "none";
@@ -173,5 +176,87 @@ export async function verifyTarget(input: VerifyInput): Promise<VerifyResult> {
     };
   } finally {
     await rm(workDir, { recursive: true, force: true });
+  }
+}
+
+export interface GitRaidVerifyInput {
+  repoDir: string;
+  targetBranch: string;
+  raidBranch: string;
+  raidType: "SECURITY" | "LOGIC/SPEC" | "STATIC";
+  targetRelPath: string;
+  raidTestRelPath?: string;
+  timeoutMs?: number;
+}
+
+export interface GitRaidVerifyResult extends VerifyResult {
+  targetCommit: string;
+  raidCommit: string;
+}
+
+export async function verifyGitRaid(input: GitRaidVerifyInput): Promise<GitRaidVerifyResult> {
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const env = safeEnv();
+  const targetCommit = (await execFileAsync("git", ["rev-parse", input.targetBranch], { cwd: input.repoDir, env })).stdout.trim();
+  const raidCommit = (await execFileAsync("git", ["rev-parse", input.raidBranch], { cwd: input.repoDir, env })).stdout.trim();
+
+  const worktreeDir = await mkdtemp(join(tmpdir(), "aw-wt-"));
+  try {
+    await execFileAsync("git", ["worktree", "add", "--detach", worktreeDir, targetCommit], {
+      cwd: input.repoDir,
+      env,
+    });
+
+    if (input.raidType === "STATIC" || !input.raidTestRelPath) {
+      const targetPath = join(worktreeDir, input.targetRelPath);
+      const targetSol = await readFile(targetPath, "utf8");
+      const slitherRes = await verifyTarget({
+        mode: "slither",
+        targetSol,
+        targetFilename: "Implementation.sol",
+        timeoutMs,
+      });
+      return {
+        ...slitherRes,
+        targetCommit,
+        raidCommit,
+        evidence: `[target=${targetCommit.slice(0, 7)} raid=${raidCommit.slice(0, 7)}] ${slitherRes.evidence}`,
+      };
+    }
+
+    // Copy ONLY the raid test file from raidBranch into worktree
+    const testContent = (
+      await execFileAsync("git", ["show", `${input.raidBranch}:${input.raidTestRelPath}`], {
+        cwd: input.repoDir,
+        env,
+      })
+    ).stdout;
+    const wtTestPath = join(worktreeDir, input.raidTestRelPath);
+    await mkdir(dirname(wtTestPath), { recursive: true });
+    await writeFile(wtTestPath, testContent, "utf8");
+
+    const res = await runSandboxed(
+      "forge",
+      ["test", "--offline", "--match-path", input.raidTestRelPath],
+      worktreeDir,
+      timeoutMs
+    );
+    const combined = `${res.stdout}\n${res.stderr}`.slice(0, 600);
+    const passed = !res.timedOut && res.code === 0 && /Suite result: ok\./i.test(combined);
+
+    return {
+      valid: passed,
+      kind: "foundry",
+      severity: passed ? "high" : "none",
+      targetCommit,
+      raidCommit,
+      evidence: `[target=${targetCommit.slice(0, 7)} raid=${raidCommit.slice(0, 7)}] ${combined}`,
+    };
+  } finally {
+    await execFileAsync("git", ["worktree", "remove", "--force", worktreeDir], {
+      cwd: input.repoDir,
+      env,
+    }).catch(() => {});
+    await rm(worktreeDir, { recursive: true, force: true }).catch(() => {});
   }
 }

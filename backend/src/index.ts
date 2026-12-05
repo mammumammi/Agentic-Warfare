@@ -1,7 +1,15 @@
+import { existsSync } from "node:fs";
 import express from "express";
 import cors from "cors";
-import { initDb } from "./orchestrator.js";
+import { initDb, runMatch, matchBus, type StreamEvent } from "./orchestrator.js";
+import { getAgentConfig, createConfiguredAgents } from "./agentConfig.js";
+import { getRepoSummary, exportIntegratedZip, WORKSPACES_ROOT } from "./gitWorkspace.js";
+import { join } from "node:path";
 import { computeScoresAndSplits, type RaidRecord, type PatchRecord } from "./scoring.js";
+
+if (existsSync("../.env")) {
+  process.loadEnvFile("../.env");
+}
 
 const app = express();
 app.use(cors());
@@ -32,6 +40,17 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok", service: "agentic-warfare-backend" });
 });
 
+app.get("/agents/status", (_req, res) => {
+  res.json({
+    agents: getAgentConfig().map((c) => ({
+      id: c.id,
+      model: c.model,
+      live: Boolean(process.env[c.envVar]),
+      reason: process.env[c.envVar] ? `${c.envVar} set` : `${c.envVar} missing`,
+    })),
+  });
+});
+
 app.post("/agents/register", (req, res) => {
   const { id, ensName, endpoint, capabilities } = req.body as {
     id?: string;
@@ -49,26 +68,190 @@ app.post("/agents/register", (req, res) => {
   res.status(201).json({ ok: true, id, ensName: ensName ?? null });
 });
 
+function startRound(spec: string, bounty: string) {
+  const id = `round-${Date.now()}`;
+  db.prepare(`INSERT INTO requests (id, spec, bounty, status) VALUES (?, ?, ?, 'running')`).run(
+    id,
+    spec,
+    bounty
+  );
+
+  const agents = createConfiguredAgents();
+  for (const a of agents) {
+    db.prepare(`INSERT OR IGNORE INTO agents (id, ens_name, capabilities) VALUES (?, ?, ?)`).run(
+      a.name,
+      `${a.name}.warfare.eth`,
+      "solidity,audit"
+    );
+  }
+
+  console.log(`[${id}] Starting match with ${agents.map((a) => a.name).join(", ")}...`);
+  runMatch({ matchId: id, section: "main", spec, agents, dbPath: DB_PATH })
+    .then(({ scores }) => {
+      console.log(`[${id}] Match finished. Scores:`, scores);
+      db.prepare(`UPDATE requests SET status = 'completed' WHERE id = ?`).run(id);
+    })
+    .catch((err) => {
+      console.error(`[${id}] Match failed:`, err);
+      db.prepare(`UPDATE requests SET status = 'failed' WHERE id = ?`).run(id);
+    });
+
+  return {
+    ok: true,
+    roundId: id,
+    spec,
+    bounty,
+    status: "running",
+    agents: getAgentConfig().map((c) => ({ id: c.id, model: c.model })),
+  };
+}
+
 app.post("/requests", (req, res) => {
   const { spec, bounty } = req.body as { spec?: string; bounty?: string };
   if (!spec || !bounty) {
     res.status(400).json({ error: "spec and bounty are required" });
     return;
   }
-  const id = `round-${Date.now()}`;
-  db.prepare(`INSERT INTO requests (id, spec, bounty, status) VALUES (?, ?, ?, 'open')`).run(
-    id,
-    spec,
-    bounty
-  );
-  res.status(201).json({ ok: true, roundId: id, spec, bounty, status: "open" });
+  res.status(201).json(startRound(spec, bounty));
+});
+
+app.post("/rounds", (req, res) => {
+  const { spec, bounty } = req.body as { spec?: string; bounty?: string };
+  if (!spec || !bounty) {
+    res.status(400).json({ error: "spec and bounty are required" });
+    return;
+  }
+  res.status(201).json(startRound(spec, bounty));
+});
+
+app.get("/rounds/:id/stream", (req, res) => {
+  const roundId = req.params.id;
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders();
+
+  const send = (ev: StreamEvent) => {
+    res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  };
+
+  // Replay persisted events for this round
+  const past = db
+    .prepare(`SELECT payload FROM stream_events WHERE match_id = ? ORDER BY id ASC`)
+    .all(roundId) as Array<{ payload: string }>;
+
+  let alreadyCompleted = false;
+  for (const row of past) {
+    try {
+      const parsed = JSON.parse(row.payload) as StreamEvent;
+      send(parsed);
+      if (parsed.type === "round_completed") alreadyCompleted = true;
+    } catch {
+      // ignore malformed row
+    }
+  }
+
+  if (alreadyCompleted) {
+    res.end();
+    return;
+  }
+
+  const onEvent = (ev: StreamEvent) => {
+    send(ev);
+    if (ev.type === "round_completed") {
+      matchBus.off(roundId, onEvent);
+      res.end();
+    }
+  };
+
+  matchBus.on(roundId, onEvent);
+  req.on("close", () => {
+    matchBus.off(roundId, onEvent);
+  });
+});
+
+app.get("/rounds", (_req, res) => {
+  const rows = db
+    .prepare(`SELECT id, spec, bounty, status, created_at FROM requests ORDER BY created_at DESC, rowid DESC LIMIT 50`)
+    .all();
+  res.json({ rounds: rows });
+});
+
+app.get("/rounds/:id/repo", async (req, res) => {
+  const roundId = req.params.id;
+  const repoDir = join(WORKSPACES_ROOT, roundId);
+  try {
+    const summary = await getRepoSummary(repoDir);
+    const statusRow = db
+      .prepare(`SELECT build_status, tests_passed, tests_failed, commit_hash, fallbacks FROM repo_status WHERE match_id = ?`)
+      .get(roundId) as Record<string, unknown> | undefined;
+    res.json({
+      roundId,
+      branches: summary.branches,
+      commits: summary.commits,
+      integratedBuild: statusRow
+        ? {
+            build: statusRow.build_status,
+            tests: { passed: Number(statusRow.tests_passed), failed: Number(statusRow.tests_failed) },
+            commitHash: statusRow.commit_hash,
+            fallbacks: JSON.parse(String(statusRow.fallbacks || "[]")),
+          }
+        : null,
+    });
+  } catch {
+    res.status(404).json({ error: "Workspace repo not found for round" });
+  }
+});
+
+app.get("/rounds/:id/download", async (req, res) => {
+  const roundId = req.params.id;
+  const repoDir = join(WORKSPACES_ROOT, roundId);
+  try {
+    const zipPath = await exportIntegratedZip(repoDir, roundId);
+    res.download(zipPath, `agentic-warfare-${roundId}.zip`);
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : "Zip export failed" });
+  }
 });
 
 app.get("/rounds/:id/events", (req, res) => {
-  const rows = db
+  const roundId = req.params.id;
+  const actor = typeof req.query.actor === "string" ? req.query.actor.trim() : "";
+
+  const roundMeta = db
+    .prepare(`SELECT id, spec, bounty, status, created_at FROM requests WHERE id = ?`)
+    .get(roundId) as Record<string, unknown> | undefined;
+
+  const streamRows = db
+    .prepare(`SELECT id, payload, created_at FROM stream_events WHERE match_id = ? ORDER BY id ASC`)
+    .all(roundId) as Array<{ id: number; payload: string; created_at: string }>;
+
+  let streamEvents = streamRows.map((r) => ({
+    id: r.id,
+    createdAt: r.created_at,
+    ...(JSON.parse(r.payload) as Record<string, unknown>),
+  })) as Array<Record<string, unknown>>;
+
+  if (actor) {
+    streamEvents = streamEvents.filter(
+      (ev) => ev.agent === actor || ev.attacker === actor || ev.target === actor
+    );
+  }
+
+  const rawRows = db
     .prepare(`SELECT * FROM events WHERE match_id = ? ORDER BY id ASC`)
-    .all(req.params.id);
-  res.json({ roundId: req.params.id, events: rows });
+    .all(roundId) as Array<Record<string, unknown>>;
+  const events = actor
+    ? rawRows.filter((e) => e.agent_id === actor || e.target_id === actor)
+    : rawRows;
+
+  res.json({
+    roundId,
+    round: roundMeta ?? null,
+    actor: actor || null,
+    events,
+    streamEvents,
+  });
 });
 
 app.get("/league", (_req, res) => {

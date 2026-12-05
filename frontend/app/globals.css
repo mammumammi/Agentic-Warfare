@@ -1,22 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --background: #09090b;
+  --foreground: #f4f4f5;
 }
 
 body {
@@ -24,3 +10,76 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+@keyframes aw-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+@keyframes aw-flash-red {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+  50% { box-shadow: 0 0 24px 4px rgba(239, 68, 68, 0.75); border-color: #ef4444; }
+}
+
+@keyframes aw-trophy-pop {
+  0% { transform: scale(0.4) translateY(8px); opacity: 0; }
+  50% { transform: scale(1.25) translateY(-4px); opacity: 1; }
+  100% { transform: scale(1) translateY(0); opacity: 1; }
+}
+
+@keyframes aw-shield-grow {
+  0% { transform: scale(0.85); opacity: 0.3; }
+  100% { transform: scale(1.04); opacity: 1; }
+}
+
+@keyframes aw-dash-flow {
+  to { stroke-dashoffset: -24; }
+}
+
+@keyframes aw-projectile {
+  0% { offset-distance: 0%; opacity: 1; }
+  90% { offset-distance: 100%; opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+
+@keyframes aw-bounce {
+  0% { offset-distance: 0%; }
+  60% { offset-distance: 92%; }
+  100% { offset-distance: 68%; opacity: 0; }
+}
+
+@keyframes aw-dot {
+  0%, 80%, 100% { opacity: 0.25; transform: scale(0.8); }
+  40% { opacity: 1; transform: scale(1.2); }
+}
+
+.anim-shake-red {
+  animation: aw-shake 0.45s ease-in-out, aw-flash-red 0.65s ease-in-out;
+}
+.anim-trophy {
+  animation: aw-trophy-pop 0.55s ease-out forwards;
+}
+.anim-shield-blue {
+  animation: aw-shield-grow 0.55s ease-out forwards;
+  box-shadow: 0 0 20px 3px rgba(59, 130, 246, 0.55);
+  border-color: #3b82f6;
+}
+.anim-shield-green {
+  box-shadow: 0 0 22px 4px rgba(16, 185, 129, 0.65);
+  border-color: #10b981;
+}
+.anim-shield-crack {
+  animation: aw-shake 0.4s ease-in-out;
+  box-shadow: 0 0 18px 2px rgba(245, 158, 11, 0.6);
+  border-color: #f59e0b;
+}
+.anim-dash {
+  stroke-dasharray: 6 6;
+  animation: aw-dash-flow 0.6s linear infinite;
+}
+.dot-1 { animation: aw-dot 1.2s infinite 0s; }
+.dot-2 { animation: aw-dot 1.2s infinite 0.2s; }
+.dot-3 { animation: aw-dot 1.2s infinite 0.4s; }

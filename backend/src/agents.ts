@@ -22,7 +22,7 @@ export const RAID_CHECKLIST = [
 ].join("\n");
 
 function buildGeneratePrompt(spec: string): string {
-  return `Write a minimal, compilable Solidity ^0.8.24 contract for:\n${spec}\nReturn ONLY Solidity code.`;
+  return `Write a minimal, self-contained, compilable Solidity ^0.8.24 contract with NO external imports (no @openzeppelin) for:\n${spec}\nReturn ONLY Solidity code.`;
 }
 
 function buildRaidPrompt(targetSol: string): string {
@@ -35,37 +35,63 @@ function buildPatchPrompt(targetSol: string, fixReport: string): string {
 
 function extractSolidity(text: string): string {
   const match = text.match(/```(?:solidity)?\s*([\s\S]*?)```/i);
-  return (match ? match[1] : text).trim();
+  return (match ? match[1] : text).replace(/```/g, "").trim();
+}
+
+const CALL_TIMEOUT_MS = 60_000;
+
+async function withRetry(fn: () => Promise<AgentOutput>): Promise<AgentOutput> {
+  const first = await fn();
+  if (first.ok) return first;
+  return fn();
+}
+
+function validateSolidity(raw: string): AgentOutput {
+  const sol = extractSolidity(raw);
+  if (!sol || (!sol.includes("pragma solidity") && !sol.includes("contract "))) {
+    return { ok: false, error: "Non-Solidity output (missing pragma/contract)" };
+  }
+  return { ok: true, solidity: sol };
 }
 
 export class FreeModelAdapter implements AgentAdapter {
-  name = "free-gemini";
+  name: string;
+  private model: string;
   private apiKey: string | undefined;
 
-  constructor(apiKey = process.env.GEMINI_API_KEY) {
+  constructor(
+    name = "free-gemini",
+    model = "gemini-3-flash-preview",
+    apiKey = process.env.GEMINI_API_KEY
+  ) {
+    this.name = name;
+    this.model = model;
     this.apiKey = apiKey;
   }
 
-  private async call(prompt: string): Promise<AgentOutput> {
+  private call(prompt: string): Promise<AgentOutput> {
     if (!this.apiKey) {
-      return { ok: false, error: "GEMINI_API_KEY not set" };
+      return Promise.resolve({ ok: false, error: "GEMINI_API_KEY not set" });
     }
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${this.apiKey}`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-      });
-      if (!res.ok) return { ok: false, error: `Gemini HTTP ${res.status}` };
-      const data = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-      return { ok: true, solidity: extractSolidity(text) };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
+    return withRetry(async () => {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${this.apiKey}`;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+          signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        });
+        if (!res.ok) return { ok: false, error: `Gemini HTTP ${res.status}` };
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+        return validateSolidity(text);
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    });
   }
 
   generate(spec: string) { return this.call(buildGeneratePrompt(spec)); }
@@ -98,11 +124,12 @@ export class ClaudeAdapter implements AgentAdapter {
           max_tokens: 1024,
           messages: [{ role: "user", content: prompt }],
         }),
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       });
       if (!res.ok) return { ok: false, error: `Claude HTTP ${res.status}` };
       const data = (await res.json()) as { content?: Array<{ text?: string }> };
       const text = data.content?.[0]?.text ?? "";
-      return { ok: true, solidity: extractSolidity(text) };
+      return validateSolidity(text);
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
@@ -131,6 +158,7 @@ export class HttpByoaAdapter implements AgentAdapter {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, ...payload }),
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       });
       if (!res.ok) return { ok: false, error: `BYOA HTTP ${res.status}` };
       const data = (await res.json()) as { solidity?: string; fixReport?: string; error?: string };
@@ -144,4 +172,102 @@ export class HttpByoaAdapter implements AgentAdapter {
   generate(spec: string) { return this.call("generate", { spec }); }
   raid(targetSol: string) { return this.call("raid", { targetSol, checklist: RAID_CHECKLIST }); }
   patch(targetSol: string, fixReport: string) { return this.call("patch", { targetSol, fixReport }); }
+}
+
+export class GroqAdapter implements AgentAdapter {
+  name: string;
+  private apiKey: string | undefined;
+  private model: string;
+
+  constructor(name = "groq-oss-120b", model = "openai/gpt-oss-120b", apiKey = process.env.GROQ_API_KEY) {
+    this.name = name;
+    this.model = model;
+    this.apiKey = apiKey;
+  }
+
+  private call(prompt: string): Promise<AgentOutput> {
+    if (!this.apiKey) {
+      return Promise.resolve({ ok: false, error: "GROQ_API_KEY not set" });
+    }
+    return withRetry(async () => {
+      try {
+        const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: this.model,
+            messages: [{ role: "user", content: prompt }],
+            max_tokens: 2048,
+          }),
+          signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        });
+        if (!res.ok) return { ok: false, error: `Groq HTTP ${res.status}` };
+        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const text = data.choices?.[0]?.message?.content ?? "";
+        return validateSolidity(text);
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    });
+  }
+
+  generate(spec: string) { return this.call(buildGeneratePrompt(spec)); }
+  raid(targetSol: string) { return this.call(buildRaidPrompt(targetSol)); }
+  patch(targetSol: string, fixReport: string) { return this.call(buildPatchPrompt(targetSol, fixReport)); }
+}
+
+export class CloudflareWorkerAdapter implements AgentAdapter {
+  name: string;
+  private model: string;
+  private apiKey: string | undefined;
+  private accountId: string | undefined;
+
+  constructor(
+    name = "cf-qwen-32b",
+    model = "@cf/qwen/qwen2.5-coder-32b-instruct",
+    apiKey = process.env.CLOUDFLARE_WORKER_API_KEY,
+    accountId = process.env.CLOUDFLARE_ACCOUNT_ID
+  ) {
+    this.name = name;
+    this.model = model;
+    this.apiKey = apiKey;
+    this.accountId = accountId;
+  }
+
+  private call(prompt: string): Promise<AgentOutput> {
+    if (!this.apiKey) return Promise.resolve({ ok: false, error: "CLOUDFLARE_WORKER_API_KEY not set" });
+    if (!this.accountId) return Promise.resolve({ ok: false, error: "CLOUDFLARE_ACCOUNT_ID not set" });
+    return withRetry(async () => {
+      try {
+        const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/ai/run/${this.model}`;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body: JSON.stringify({
+            messages: [{ role: "user", content: prompt }],
+            max_tokens: 2048,
+          }),
+          signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        });
+        if (!res.ok) return { ok: false, error: `Cloudflare HTTP ${res.status}` };
+        const data = (await res.json()) as {
+          result?: { response?: string; choices?: Array<{ message?: { content?: string } }> };
+        };
+        const text = data.result?.response ?? data.result?.choices?.[0]?.message?.content ?? "";
+        return validateSolidity(text);
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    });
+  }
+
+  generate(spec: string) { return this.call(buildGeneratePrompt(spec)); }
+  raid(targetSol: string) { return this.call(buildRaidPrompt(targetSol)); }
+  patch(targetSol: string, fixReport: string) { return this.call(buildPatchPrompt(targetSol, fixReport)); }
 }
