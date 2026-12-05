@@ -1,0 +1,92 @@
+:root {
+  --ink: #14110f;
+  --paper: #f2e8cf;
+  --hot-red: #ff3b30;
+  --electric-yellow: #ffd60a;
+  --mint: #3ddc97;
+  --cyan: #29c5f6;
+  --grape: #8b5cf6;
+
+  --bg: var(--paper);
+  --fg: var(--ink);
+  --surface: #fff9ec;
+  --surface-alt: #e9dcc0;
+  --border-w: 3px;
+  --shadow-offset: 4px 4px 0 var(--ink);
+  --radius: 6px;
+}
+
+.arcade-dark {
+  --bg: var(--ink);
+  --fg: var(--paper);
+  --surface: #1e1916;
+  --surface-alt: #2a231f;
+  --shadow-offset: 4px 4px 0 #000000;
+}
+
+.arcade-card {
+  background: var(--surface);
+  color: var(--fg);
+  border: var(--border-w) solid var(--ink);
+  box-shadow: var(--shadow-offset);
+  border-radius: var(--radius);
+}
+
+.arcade-btn {
+  border: var(--border-w) solid var(--ink);
+  box-shadow: var(--shadow-offset);
+  border-radius: 9999px;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.arcade-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+}
+
+.arcade-btn:active:not(:disabled) {
+  transform: translate(3px, 3px);
+  box-shadow: 1px 1px 0 var(--ink);
+}
+
+.arcade-sticker {
+  border: 3px solid var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+  border-radius: 6px;
+  transform: rotate(-3deg);
+}
+
+.halftone-bg {
+  background-image: radial-gradient(rgba(20, 17, 15, 0.16) 1.5px, transparent 1.5px);
+  background-size: 14px 14px;
+}
+
+.arcade-dark .halftone-bg {
+  background-image: radial-gradient(rgba(242, 232, 207, 0.14) 1.5px, transparent 1.5px);
+}
+
+.crt-overlay {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background:
+    linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.12) 50%),
+    radial-gradient(circle at center, transparent 65%, rgba(20, 17, 15, 0.25) 100%);
+  background-size: 100% 4px, 100% 100%;
+}
+
+.font-display {
+  font-family: var(--font-bungee), Impact, sans-serif;
+}
+
+.font-hud {
+  font-family: var(--font-press-start), monospace;
+}
+
+.font-log {
+  font-family: var(--font-space-mono), monospace;
+}
+
+.font-body {
+  font-family: var(--font-space-grotesk), system-ui, sans-serif;
+}

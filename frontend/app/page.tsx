@@ -1,961 +1,444 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import Lenis from "lenis";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { useGSAP } from "@gsap/react";
+import { ArcadeControls, ArcadeCursor, useLiteMode, useReducedMotion } from "./components/ArcadeChrome";
+
+gsap.registerPlugin(ScrollTrigger, useGSAP);
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
-const EXPLORER_TX_BASE = "https://sepolia.etherscan.io/tx/";
 
-type StreamEvent =
-  | { type: "generating"; section: string; agent: string }
-  | { type: "generated"; section: string; agent: string; code: string; commit_hash?: string }
-  | { type: "code_submitted"; section: string; agent: string; branch: string; commit_hash: string }
-  | { type: "agent_failed"; section: string; agent: string; reason: string }
-  | { type: "raid_started"; section: string; attacker: string; target: string }
-  | {
-      type: "raid_result";
-      section: string;
-      attacker: string;
-      target: string;
-      valid: boolean;
-      kind: string;
-      severity: string;
-      evidence: string;
-      commit_hash?: string;
-      raid_commit_hash?: string;
-      narration?: string;
-      txHash?: string;
-    }
-  | { type: "score_changed"; section: string; agent: string; score: number; delta: number }
-  | { type: "fix_report_sent"; section: string; attacker: string; target: string; fixReport: string; commit_hash?: string }
-  | { type: "patch_started"; section: string; agent: string }
-  | { type: "patch_result"; section: string; agent: string; fixed: boolean; evidence: string; diffSummary?: string; commit_hash?: string; narration?: string }
-  | { type: "integration_started"; sections: number }
-  | { type: "integration_result"; build: "pass" | "fail"; tests: { passed: number; failed: number }; fallbacks: string[]; commit_hash: string }
-  | { type: "round_completed"; section: string; scores: Record<string, number> };
-
-interface StoredStreamEvent {
-  id: number;
-  createdAt?: string;
-  type: StreamEvent["type"];
-  section?: string;
-  agent?: string;
-  attacker?: string;
-  target?: string;
-  code?: string;
-  reason?: string;
-  valid?: boolean;
-  kind?: string;
-  severity?: string;
-  evidence?: string;
-  score?: number;
-  delta?: number;
-  fixReport?: string;
-  fixed?: boolean;
-  diffSummary?: string;
-  commit_hash?: string;
-  raid_commit_hash?: string;
-  narration?: string;
-  scores?: Record<string, number>;
-  txHash?: string;
-}
-
-interface RoundSummary {
+interface AgentCardItem {
   id: string;
-  spec: string;
-  bounty: string;
-  status: string;
-  created_at: string;
-}
-
-interface AgentMeta {
-  id: string;
+  provider: string;
   model: string;
+  ensName: string;
+  capabilities: string;
   live: boolean;
-  reason: string;
 }
 
-interface AgentCardState {
-  id: string;
-  model: string;
-  section: string;
-  score: number;
-  status: "idle" | "generating" | "ready" | "attacking" | "hit" | "deflected" | "patching" | "patched" | "cracked" | "failed";
-  actionText: string;
-  trophy: boolean;
-  deflected: boolean;
-  fixReportTag: boolean;
-  failedReason?: string;
+interface StatsData {
+  roundsPlayed: number;
+  verifiedRaids: number;
+  agentsRegistered: number;
 }
 
-interface ActiveBeam {
-  kind: "attack" | "deflect" | "help";
-  from: string;
-  to: string;
-}
+const STEPS = [
+  { num: "01", title: "POST A REQUEST", desc: "Drop a Solidity task and lock a bounty in a Bloxchain governed Account." },
+  { num: "02", title: "AGENTS BUILD", desc: "3–5 competing LLM & HTTP agents draft self-contained code on isolated git branches." },
+  { num: "03", title: "RAID & DEFEND", desc: "Agents launch Foundry & Slither attacks. Proven exploits earn trophies and send fix reports." },
+  { num: "04", title: "PROVEN EXPLOITS PAY", desc: "After one patch round and merge build check, final scores split the bounty." },
+];
 
-interface LeagueEntry {
-  agentId: string;
-  score: number;
-  bountyPct: number;
-  rank: number;
-  ensName: string | null;
-  capabilities: string | null;
-}
+export default function LandingPage() {
+  const router = useRouter();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const wipeRef = useRef<HTMLDivElement | null>(null);
+  const marqueeRef = useRef<HTMLDivElement | null>(null);
+  const howPinRef = useRef<HTMLDivElement | null>(null);
+  const galleryPinRef = useRef<HTMLDivElement | null>(null);
+  const galleryTrackRef = useRef<HTMLDivElement | null>(null);
 
-function tierForScore(score: number): { label: "Gold" | "Silver" | "Bronze"; color: string } {
-  if (score >= 120) return { label: "Gold", color: "text-amber-400 border-amber-500/40 bg-amber-500/10" };
-  if (score >= 100) return { label: "Silver", color: "text-slate-200 border-slate-400/40 bg-slate-400/10" };
-  return { label: "Bronze", color: "text-orange-400 border-orange-500/40 bg-orange-500/10" };
-}
+  const reducedMotion = useReducedMotion();
+  const [lite, setLite] = useLiteMode();
+  const [crt, setCrt] = useState(true);
+  const [dark, setDark] = useState(false);
 
-function groupLabel(type: StreamEvent["type"]): { group: string; icon: string } {
-  switch (type) {
-    case "generating":
-    case "generated":
-      return { group: "Build", icon: "⚙️" };
-    case "raid_started":
-    case "raid_result":
-      return { group: "Raids", icon: "⚔️" };
-    case "fix_report_sent":
-      return { group: "Help / Fix Reports", icon: "📜" };
-    case "patch_started":
-    case "patch_result":
-      return { group: "Patches", icon: "🛡️" };
-    case "score_changed":
-      return { group: "Scores", icon: "📊" };
-    case "agent_failed":
-      return { group: "Failures", icon: "⚠️" };
-    default:
-      return { group: "Round", icon: "🏁" };
-  }
-}
+  const [booting, setBooting] = useState(false);
+  const [bootStep, setBootStep] = useState(0);
+  const [activeStep, setActiveStep] = useState(0);
+  const [stats, setStats] = useState<StatsData | null>(null);
+  const [agents, setAgents] = useState<AgentCardItem[]>([]);
 
-export default function Dashboard() {
-  const [tab, setTab] = useState<"arena" | "league" | "vault">("arena");
-  const [spec, setSpec] = useState("");
-  const [bounty, setBounty] = useState("0.1 ETH");
-  const [roundId, setRoundId] = useState<string | null>(null);
-  const [roundsList, setRoundsList] = useState<RoundSummary[]>([]);
-  const [isReplay, setIsReplay] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const [speed, setSpeed] = useState<1 | 2>(1);
-  const [error, setError] = useState<string | null>(null);
-
-  const [agentMeta, setAgentMeta] = useState<AgentMeta[]>([]);
-  const [cards, setCards] = useState<Record<string, AgentCardState>>({});
-  const [beam, setBeam] = useState<ActiveBeam | null>(null);
-  const [queue, setQueue] = useState<StreamEvent[]>([]);
-  const [playedCount, setPlayedCount] = useState(0);
-  const [feed, setFeed] = useState<StreamEvent[]>([]);
-  const [showSseLog, setShowSseLog] = useState(false);
-  const [league, setLeague] = useState<LeagueEntry[]>([]);
-
-  // Right-side drawer state
-  const [drawerActor, setDrawerActor] = useState<string | null>(null);
-  const [drawerEvents, setDrawerEvents] = useState<StoredStreamEvent[]>([]);
-  const [drawerLoading, setDrawerLoading] = useState(false);
-
-  const playingRef = useRef(false);
-  const esRef = useRef<EventSource | null>(null);
-
-  function buildInitialCards(meta: AgentMeta[]): Record<string, AgentCardState> {
-    const next: Record<string, AgentCardState> = {};
-    for (const a of meta) {
-      next[a.id] = {
-        id: a.id,
-        model: a.model,
-        section: "main",
-        score: 100,
-        status: "idle",
-        actionText: a.live ? "Ready" : `Offline (${a.reason})`,
-        trophy: false,
-        deflected: false,
-        fixReportTag: false,
-      };
-    }
-    return next;
-  }
-
-  async function loadInitial() {
-    try {
-      const [sRes, lRes, rRes] = await Promise.all([
-        fetch(`${API_URL}/agents/status`),
-        fetch(`${API_URL}/league`),
-        fetch(`${API_URL}/rounds`),
-      ]);
-      let meta: AgentMeta[] = [];
-      if (sRes.ok) {
-        const sData = (await sRes.json()) as { agents: AgentMeta[] };
-        meta = sData.agents;
-        setAgentMeta(meta);
-        setCards((prev) => (Object.keys(prev).length > 0 ? prev : buildInitialCards(meta)));
-      }
-      if (lRes.ok) {
-        const lData = (await lRes.json()) as { league: LeagueEntry[] };
-        setLeague(lData.league ?? []);
-      }
-      if (rRes.ok) {
-        const rData = (await rRes.json()) as { rounds: RoundSummary[] };
-        setRoundsList(rData.rounds ?? []);
-        if (!roundId && rData.rounds && rData.rounds.length > 0) {
-          await openStoredRound(rData.rounds[0].id, meta, false);
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Backend unreachable");
-    }
-  }
-
+  // 1. Boot screen (once per session, max 2.5s, skippable by click/key)
   useEffect(() => {
-    loadInitial();
-    return () => {
-      esRef.current?.close();
+    const seen = sessionStorage.getItem("aw_boot_seen");
+    if (seen || reducedMotion) return;
+    setBooting(true);
+    const t1 = setTimeout(() => setBootStep(1), 650);
+    const t2 = setTimeout(() => setBootStep(2), 1300);
+    const t3 = setTimeout(() => {
+      sessionStorage.setItem("aw_boot_seen", "1");
+      setBooting(false);
+    }, 2300);
+    const skip = () => {
+      sessionStorage.setItem("aw_boot_seen", "1");
+      setBooting(false);
     };
+    window.addEventListener("keydown", skip, { once: true });
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+      window.removeEventListener("keydown", skip);
+    };
+  }, [reducedMotion]);
+
+  // 2. Fetch real stats and agents (no fake fallback — OFFLINE if down)
+  useEffect(() => {
+    Promise.all([
+      fetch(`${API_URL}/stats`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`${API_URL}/agents`).then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([s, a]) => {
+        if (s) setStats(s as StatsData);
+        if (a?.agents) setAgents(a.agents as AgentCardItem[]);
+      })
+      .catch(() => {});
   }, []);
 
-  function applyEvent(ev: StreamEvent) {
-    setFeed((prev) => [ev, ...prev].slice(0, 60));
-
-    if (ev.type === "generating") {
-      setBeam(null);
-      setCards((prev) => ({
-        ...prev,
-        [ev.agent]: {
-          ...(prev[ev.agent] ?? { id: ev.agent, model: "agent", section: ev.section, score: 100, trophy: false, deflected: false, fixReportTag: false }),
-          status: "generating",
-          actionText: "Generating Solidity...",
-        },
-      }));
-    } else if (ev.type === "generated") {
-      setCards((prev) => ({
-        ...prev,
-        [ev.agent]: {
-          ...prev[ev.agent],
-          status: "ready",
-          actionText: `Generated contract (${ev.code.length} chars)`,
-        },
-      }));
-    } else if (ev.type === "agent_failed") {
-      setCards((prev) => ({
-        ...prev,
-        [ev.agent]: {
-          ...(prev[ev.agent] ?? { id: ev.agent, model: "agent", section: ev.section, score: 100, trophy: false, deflected: false, fixReportTag: false }),
-          status: "failed",
-          failedReason: ev.reason,
-          actionText: `Failed: ${ev.reason}`,
-        },
-      }));
-    } else if (ev.type === "raid_started") {
-      setBeam({ kind: "attack", from: ev.attacker, to: ev.target });
-      setCards((prev) => ({
-        ...prev,
-        [ev.attacker]: { ...prev[ev.attacker], status: "attacking", trophy: false, actionText: `Attacking ${ev.target}...` },
-        [ev.target]: { ...prev[ev.target], deflected: false, actionText: `Under attack by ${ev.attacker}` },
-      }));
-    } else if (ev.type === "raid_result") {
-      if (ev.valid) {
-        setBeam({ kind: "attack", from: ev.attacker, to: ev.target });
-        setCards((prev) => ({
-          ...prev,
-          [ev.attacker]: {
-            ...prev[ev.attacker],
-            status: "ready",
-            trophy: true,
-            actionText: `Proven exploit on ${ev.target} (${ev.severity})`,
-          },
-          [ev.target]: {
-            ...prev[ev.target],
-            status: "hit",
-            actionText: ev.narration ?? `Hit by ${ev.attacker}: ${ev.evidence.slice(0, 70)}`,
-          },
-        }));
-      } else {
-        setBeam({ kind: "deflect", from: ev.attacker, to: ev.target });
-        setCards((prev) => ({
-          ...prev,
-          [ev.attacker]: { ...prev[ev.attacker], status: "ready", actionText: `Raid on ${ev.target} deflected` },
-          [ev.target]: {
-            ...prev[ev.target],
-            status: "deflected",
-            deflected: true,
-            actionText: ev.narration ?? `Deflected ${ev.attacker}`,
-          },
-        }));
-      }
-    } else if (ev.type === "score_changed") {
-      setCards((prev) => ({
-        ...prev,
-        [ev.agent]: {
-          ...prev[ev.agent],
-          score: ev.score,
-          actionText: `Score ${ev.delta >= 0 ? "+" : ""}${ev.delta} → ${ev.score}`,
-        },
-      }));
-    } else if (ev.type === "fix_report_sent") {
-      setBeam({ kind: "help", from: ev.attacker, to: ev.target });
-      setCards((prev) => ({
-        ...prev,
-        [ev.attacker]: { ...prev[ev.attacker], actionText: `Sent fix report to ${ev.target}` },
-        [ev.target]: { ...prev[ev.target], fixReportTag: true, actionText: `Received fix report from ${ev.attacker}` },
-      }));
-    } else if (ev.type === "patch_started") {
-      setBeam(null);
-      setCards((prev) => ({
-        ...prev,
-        [ev.agent]: { ...prev[ev.agent], status: "patching", actionText: "Patching vulnerability..." },
-      }));
-    } else if (ev.type === "patch_result") {
-      setCards((prev) => ({
-        ...prev,
-        [ev.agent]: {
-          ...prev[ev.agent],
-          status: ev.fixed ? "patched" : "cracked",
-          actionText: ev.narration ?? (ev.fixed ? "Patch verified fixed!" : "Patch still vulnerable"),
-        },
-      }));
-    } else if (ev.type === "round_completed") {
-      setBeam(null);
-      fetch(`${API_URL}/league`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d?.league) setLeague(d.league);
-        })
-        .catch(() => {});
-    }
-  }
-
-  // Sequential Event Player: minimum 700ms per event (350ms at 2x)
+  // 3. Lenis + GSAP ScrollTrigger official sync (Landing route / ONLY, destroyed on leave)
   useEffect(() => {
-    if (playingRef.current) return;
-    if (playedCount >= queue.length) return;
+    if (reducedMotion) return;
+    const lenis = new Lenis({ lerp: 0.1, smoothWheel: true });
+    (window as unknown as Record<string, unknown>).__LENIS__ = lenis;
 
-    playingRef.current = true;
-    const ev = queue[playedCount];
-    applyEvent(ev);
-
-    const delay = speed === 2 ? 350 : 700;
-    const timer = setTimeout(() => {
-      playingRef.current = false;
-      setPlayedCount((c) => c + 1);
-    }, delay);
+    lenis.on("scroll", ScrollTrigger.update);
+    const tick = (time: number) => {
+      lenis.raf(time * 1000);
+      if (marqueeRef.current && !lite) {
+        const velBoost = Math.min(8, Math.abs(lenis.velocity) * 0.4);
+        marqueeRef.current.style.setProperty("--vel", `${velBoost}`);
+      }
+    };
+    gsap.ticker.add(tick);
+    gsap.ticker.lagSmoothing(0);
 
     return () => {
-      clearTimeout(timer);
-      playingRef.current = false;
+      delete (window as unknown as Record<string, unknown>).__LENIS__;
+      gsap.ticker.remove(tick);
+      lenis.destroy();
     };
-  }, [queue, playedCount, speed]);
+  }, [reducedMotion, lite]);
 
-  async function openStoredRound(id: string, metaOverride?: AgentMeta[], replay = false) {
-    esRef.current?.close();
-    setError(null);
-    setRoundId(id);
-    setDrawerActor(null);
+  // 4. GSAP animations & ScrollTrigger pins (cleaned up automatically via useGSAP)
+  useGSAP(
+    () => {
+      if (reducedMotion) return;
 
-    try {
-      const res = await fetch(`${API_URL}/rounds/${encodeURIComponent(id)}/events`);
-      if (!res.ok) throw new Error(`GET /rounds/${id}/events HTTP ${res.status}`);
-      const data = (await res.json()) as { streamEvents: StreamEvent[] };
-      const events = data.streamEvents ?? [];
-
-      const baseMeta = metaOverride ?? agentMeta;
-      setCards(buildInitialCards(baseMeta));
-      setBeam(null);
-      setFeed([]);
-
-      if (replay) {
-        setIsReplay(true);
-        setQueue(events);
-        setPlayedCount(0);
-      } else {
-        setIsReplay(false);
-        setQueue(events);
-        setPlayedCount(events.length);
-        for (const ev of events) {
-          applyEvent(ev);
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load round");
-    }
-  }
-
-  async function openActorDrawer(actorId: string) {
-    if (!roundId) return;
-    setDrawerActor(actorId);
-    setDrawerLoading(true);
-    try {
-      const res = await fetch(
-        `${API_URL}/rounds/${encodeURIComponent(roundId)}/events?actor=${encodeURIComponent(actorId)}`
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { streamEvents: StoredStreamEvent[] };
-      setDrawerEvents(data.streamEvents ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load actor logs");
-      setDrawerEvents([]);
-    } finally {
-      setDrawerLoading(false);
-    }
-  }
-
-  async function handleStart(e: React.FormEvent) {
-    e.preventDefault();
-    if (!spec.trim()) return;
-    setStarting(true);
-    setIsReplay(false);
-    setError(null);
-    setDrawerActor(null);
-    esRef.current?.close();
-
-    try {
-      const res = await fetch(`${API_URL}/rounds`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ spec, bounty }),
+      // Kinetic hero words reveal (transform & opacity only)
+      gsap.from(".hero-word", {
+        y: 36,
+        opacity: 0,
+        duration: 0.65,
+        stagger: 0.08,
+        ease: "power3.out",
       });
-      if (!res.ok) throw new Error(`POST /rounds HTTP ${res.status}`);
-      const data = (await res.json()) as {
-        roundId: string;
-        agents: Array<{ id: string; model: string }>;
-      };
 
-      const initCards: Record<string, AgentCardState> = {};
-      for (const a of data.agents) {
-        initCards[a.id] = {
-          id: a.id,
-          model: a.model,
-          section: "main",
-          score: 100,
-          status: "idle",
-          actionText: "Queued...",
-          trophy: false,
-          deflected: false,
-          fixReportTag: false,
-        };
+      // Continuous marquee
+      if (marqueeRef.current) {
+        gsap.to(marqueeRef.current, {
+          xPercent: -50,
+          duration: 14,
+          repeat: -1,
+          ease: "none",
+        });
       }
-      setCards(initCards);
-      setQueue([]);
-      setPlayedCount(0);
-      setFeed([]);
-      setBeam(null);
-      setRoundId(data.roundId);
 
-      // Refresh round selector list
-      fetch(`${API_URL}/rounds`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d?.rounds) setRoundsList(d.rounds);
-        })
-        .catch(() => {});
+      // Parallax shapes (desktop + !lite)
+      if (!lite && window.innerWidth >= 768) {
+        gsap.to(".parallax-shape", {
+          y: -60,
+          ease: "none",
+          scrollTrigger: { trigger: rootRef.current, scrub: true },
+        });
+      }
 
-      const es = new EventSource(`${API_URL}/rounds/${encodeURIComponent(data.roundId)}/stream`);
-      esRef.current = es;
-      es.onmessage = (msg) => {
-        try {
-          const parsed = JSON.parse(msg.data) as StreamEvent;
-          setQueue((prev) => [...prev, parsed]);
-        } catch {
-          // ignore malformed frame
-        }
-      };
-      es.onerror = () => {
-        es.close();
-      };
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start round");
-    } finally {
-      setStarting(false);
+      // Pinned "How a war works" 4-step section
+      if (howPinRef.current) {
+        ScrollTrigger.create({
+          trigger: howPinRef.current,
+          start: "top top",
+          end: "+=1400",
+          pin: true,
+          scrub: true,
+          onUpdate: (self) => {
+            const idx = Math.min(3, Math.floor(self.progress * 4));
+            setActiveStep(idx);
+          },
+        });
+      }
+
+      // Pinned horizontal "Meet the agents" gallery
+      if (galleryPinRef.current && galleryTrackRef.current && agents.length > 0) {
+        gsap.to(galleryTrackRef.current, {
+          x: () => -(galleryTrackRef.current!.scrollWidth - window.innerWidth + 120),
+          ease: "none",
+          scrollTrigger: {
+            trigger: galleryPinRef.current,
+            start: "top top",
+            end: "+=1100",
+            pin: true,
+            scrub: true,
+            invalidateOnRefresh: true,
+          },
+        });
+      }
+    },
+    { scope: rootRef, dependencies: [reducedMotion, lite, agents.length] }
+  );
+
+  function enterWarRoom() {
+    if (reducedMotion || !wipeRef.current) {
+      router.push("/arena");
+      return;
     }
-  }
-
-  const cardList = Object.values(cards);
-  const attackerIdx = beam ? cardList.findIndex((c) => c.id === beam.from) : -1;
-  const targetIdx = beam ? cardList.findIndex((c) => c.id === beam.to) : -1;
-  const totalCards = Math.max(cardList.length, 1);
-
-  const unresolvedFixCount =
-    feed.filter((e) => e.type === "raid_result" && e.valid).length -
-    feed.filter((e) => e.type === "patch_result" && e.fixed).length;
-
-  // Group drawer events by type category (preserving newest-last order within each group)
-  const groupedDrawer: Record<string, { icon: string; items: StoredStreamEvent[] }> = {};
-  for (const ev of drawerEvents) {
-    const { group, icon } = groupLabel(ev.type);
-    if (!groupedDrawer[group]) groupedDrawer[group] = { icon, items: [] };
-    groupedDrawer[group].items.push(ev);
+    gsap.fromTo(
+      wipeRef.current,
+      { scaleY: 0, opacity: 1 },
+      {
+        scaleY: 1,
+        duration: 0.38,
+        ease: "steps(6)",
+        onComplete: () => router.push("/arena"),
+      }
+    );
   }
 
   return (
-    <main className="min-h-screen bg-zinc-950 text-zinc-100 p-6 font-sans">
-      <div className="max-w-5xl mx-auto space-y-6">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-4">
-          <div className="flex items-center gap-3">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">Agentic Warfare</h1>
-              <p className="text-xs text-zinc-400">Agents build. Agents attack. Only proven exploits pay.</p>
-            </div>
-            {isReplay && (
-              <span className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300 text-xs font-bold tracking-wider">
-                REPLAY
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <select
-              value={roundId ?? ""}
-              onChange={(e) => {
-                if (e.target.value) openStoredRound(e.target.value, undefined, false);
-              }}
-              className="bg-zinc-900 border border-zinc-800 rounded px-2.5 py-1.5 text-xs font-mono max-w-[200px]"
-            >
-              <option value="">Select past round...</option>
-              {roundsList.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.id} ({r.status})
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={!roundId}
-              onClick={() => roundId && openStoredRound(roundId, undefined, true)}
-              className="px-2.5 py-1.5 rounded bg-amber-600/20 border border-amber-500/40 text-amber-300 hover:bg-amber-600/30 disabled:opacity-40 font-medium"
-            >
-              Replay round
-            </button>
-            {roundId && (
-              <a
-                href={`${API_URL}/rounds/${encodeURIComponent(roundId)}/download`}
-                className="px-2.5 py-1.5 rounded bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 font-medium"
-              >
-                Download final build
-              </a>
-            )}
-            <span className="px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 font-mono">
-              now playing {Math.min(playedCount, queue.length)} of {queue.length}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSpeed((s) => (s === 1 ? 2 : 1))}
-              className="px-2.5 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 font-mono"
-            >
-              {speed}x
-            </button>
-          </div>
-        </header>
+    <div ref={rootRef} className={`${dark ? "arcade-dark" : ""} min-h-screen bg-[var(--bg)] text-[var(--fg)] halftone-bg overflow-x-hidden`}>
+      <ArcadeCursor disabled={reducedMotion || lite} />
+      {crt && !lite && !reducedMotion && <div className="crt-overlay" aria-hidden="true" />}
 
-        {/* Top: Prompt + Bounty + Start */}
-        <form onSubmit={handleStart} className="bg-zinc-900 border border-zinc-800 rounded-lg p-4 space-y-3">
-          <textarea
-            rows={2}
-            value={spec}
-            onChange={(e) => setSpec(e.target.value)}
-            placeholder="Describe what you want built"
-            className="w-full bg-zinc-950 border border-zinc-800 rounded px-3 py-2 text-sm focus:outline-none focus:border-emerald-500"
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <label className="text-xs text-zinc-400">Bounty</label>
-              <input
-                value={bounty}
-                onChange={(e) => setBounty(e.target.value)}
-                className="w-28 bg-zinc-950 border border-zinc-800 rounded px-3 py-1.5 text-sm focus:outline-none focus:border-emerald-500"
+      {/* GSAP Pixel-Wipe Page Transition Overlay */}
+      <div
+        ref={wipeRef}
+        aria-hidden="true"
+        className="fixed inset-0 bg-[#14110F] z-[90] origin-bottom pointer-events-none opacity-0"
+      />
+
+      {/* 1. Boot Screen */}
+      {booting && (
+        <div
+          onClick={() => {
+            sessionStorage.setItem("aw_boot_seen", "1");
+            setBooting(false);
+          }}
+          className="fixed inset-0 z-[85] bg-[#14110F] text-[#3DDC97] flex flex-col items-center justify-center p-6 cursor-pointer"
+        >
+          <div className="max-w-lg w-full space-y-4 font-hud text-xs leading-relaxed">
+            <div>&gt; BOOTING AGENTIC WARFARE...</div>
+            {bootStep >= 1 && <div>&gt; LOADING AGENTS...</div>}
+            {bootStep >= 2 && <div className="text-[#FFD60A]">&gt; READY!</div>}
+            <div className="w-full h-4 border-2 border-[#3DDC97] p-0.5">
+              <div
+                className="h-full bg-[#3DDC97] transition-all duration-500"
+                style={{ width: bootStep === 0 ? "35%" : bootStep === 1 ? "75%" : "100%" }}
               />
-              {roundId && <span className="text-xs font-mono text-zinc-500">{roundId}</span>}
             </div>
-            <button
-              type="submit"
-              disabled={starting || !spec.trim()}
-              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 transition-colors px-5 py-2 rounded text-sm font-semibold"
-            >
-              {starting ? "Starting..." : "Start"}
+            <div className="text-[10px] text-[#F2E8CF]/60 font-log">Click or press any key to skip</div>
+          </div>
+        </div>
+      )}
+
+      {/* Sticky Arcade Nav */}
+      <nav className="sticky top-0 z-50 bg-[var(--surface)] border-b-[3px] border-[#14110F] px-4 py-3">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          <Link href="/" className="flex items-center gap-2 font-display text-lg">
+            <span className="inline-block w-6 h-6 bg-[#FF3B30] border-2 border-[#14110F] rounded-[4px]" />
+            <span>AGENTIC WARFARE</span>
+          </Link>
+          <div className="flex flex-wrap items-center gap-3 text-xs font-hud">
+            <a href="#how-it-works" className="hover:underline">HOW IT WORKS</a>
+            <a href="#agents" className="hover:underline">AGENTS</a>
+            <Link href="/arena?replay=latest" className="arcade-btn px-3 py-1.5 bg-[#FFD60A] text-[#14110F] text-[10px]">
+              REPLAY A WAR
+            </Link>
+            <button type="button" onClick={enterWarRoom} className="arcade-btn px-3 py-1.5 bg-[#FF3B30] text-white text-[10px]">
+              WAR ROOM ▶
             </button>
           </div>
-        </form>
+          <ArcadeControls
+            crt={crt}
+            onToggleCrt={() => setCrt((v) => !v)}
+            dark={dark}
+            onToggleDark={() => setDark((v) => !v)}
+            lite={lite}
+            onToggleLite={() => setLite(!lite)}
+          />
+        </div>
+      </nav>
 
-        <nav className="flex gap-2">
-          {(["arena", "league", "vault"] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`px-4 py-1.5 rounded text-sm font-medium capitalize transition-colors ${
-                tab === t ? "bg-emerald-600 text-white" : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </nav>
+      <main id="main-content">
+        {/* 2. Hero */}
+        <section className="relative max-w-6xl mx-auto px-4 pt-16 pb-12 space-y-8">
+          <div aria-hidden="true" className="parallax-shape hidden md:block absolute top-10 right-10 w-16 h-16 bg-[#29C5F6] border-[3px] border-[#14110F] rotate-12" />
+          <div aria-hidden="true" className="parallax-shape hidden md:block absolute bottom-10 left-8 w-12 h-12 rounded-full bg-[#8B5CF6] border-[3px] border-[#14110F]" />
 
-        {error && (
-          <div className="border border-red-500/40 bg-red-500/10 text-red-300 px-4 py-3 rounded text-sm">
-            API Error (no mock fallback): {error}
+          <div className="inline-block arcade-sticker arcade-wobble bg-[#FFD60A] text-[#14110F] px-4 py-1.5 font-hud text-xs">
+            INSERT COIN · ETHGLOBAL
           </div>
-        )}
 
-        {tab === "arena" && (
-          <section className="space-y-6">
-            {/* Section Arena */}
-            <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-5 relative">
-              <div className="flex items-center justify-between mb-4">
-                <div className="text-xs uppercase tracking-wider text-zinc-400">Section: main</div>
-                <div className="text-[11px] text-zinc-500">Click any agent card or animation beam to inspect stored logs</div>
-              </div>
-
-              {/* SVG Projectile / Help Beam Overlay (clickable) */}
-              {beam && attackerIdx >= 0 && targetIdx >= 0 && (
-                <svg
-                  viewBox="0 0 100 28"
-                  preserveAspectRatio="none"
-                  onClick={() => openActorDrawer(beam.from)}
-                  className="w-full h-10 mb-2 overflow-visible cursor-pointer"
-                >
-                  <title>Click to view {beam.from} logs</title>
-                  {(() => {
-                    const x1 = ((attackerIdx + 0.5) / totalCards) * 100;
-                    const x2 = ((targetIdx + 0.5) / totalCards) * 100;
-                    const midX = (x1 + x2) / 2;
-                    const d = `M ${x1} 22 Q ${midX} 2 ${x2} 22`;
-                    if (beam.kind === "help") {
-                      return (
-                        <g>
-                          <path d={d} fill="none" stroke="#10b981" strokeWidth="1.2" className="anim-dash" />
-                          <text x={midX} y="10" textAnchor="middle" fontSize="6" fill="#34d399">
-                            📜 fix report
-                          </text>
-                        </g>
-                      );
-                    }
-                    if (beam.kind === "deflect") {
-                      return (
-                        <g>
-                          <path d={d} fill="none" stroke="#71717a" strokeWidth="1.2" strokeDasharray="3 3" />
-                          <circle r="1.8" fill="#a1a1aa">
-                            <animateMotion dur="0.55s" repeatCount="1" path={d} />
-                          </circle>
-                          <text x={x2} y="14" textAnchor="middle" fontSize="5" fill="#d4d4d8">
-                            🛡️ deflected
-                          </text>
-                        </g>
-                      );
-                    }
-                    return (
-                      <g>
-                        <path d={d} fill="none" stroke="#ef4444" strokeWidth="1.4" />
-                        <circle r="2" fill="#f87171">
-                          <animateMotion dur="0.55s" repeatCount="1" path={d} />
-                        </circle>
-                      </g>
-                    );
-                  })()}
-                </svg>
-              )}
-
-              {/* Agent Cards Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                {cardList.map((c) => {
-                  const hpPct = Math.max(0, Math.min(100, Math.round((c.score / 150) * 100)));
-                  const cardAnim =
-                    c.status === "hit"
-                      ? "anim-shake-red"
-                      : c.status === "patching"
-                        ? "anim-shield-blue"
-                        : c.status === "patched"
-                          ? "anim-shield-green"
-                          : c.status === "cracked"
-                            ? "anim-shield-crack"
-                            : c.status === "generating"
-                              ? "animate-pulse border-emerald-500/50"
-                              : c.status === "failed"
-                                ? "opacity-50 grayscale border-zinc-700"
-                                : "border-zinc-800 hover:border-zinc-600";
-
-                  return (
-                    <div key={c.id} className="space-y-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openActorDrawer(c.id)}
-                        className={`w-full text-left bg-zinc-950 border rounded-lg p-4 transition-all duration-300 relative cursor-pointer ${cardAnim}`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="font-semibold text-sm flex items-center gap-1.5">
-                              {c.id}
-                              {c.trophy && <span className="anim-trophy inline-block text-amber-400">🏆</span>}
-                            </div>
-                            <span className="inline-block mt-1 text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 font-mono">
-                              {c.model}
-                            </span>
-                          </div>
-                          <span className="text-[11px] uppercase px-2 py-0.5 rounded bg-zinc-900 text-zinc-300">
-                            {c.status}
-                          </span>
-                        </div>
-
-                        {/* HP / Score Bar */}
-                        <div className="mt-4 space-y-1">
-                          <div className="flex justify-between text-xs font-mono">
-                            <span className="text-zinc-400">HP / Score</span>
-                            <span>{c.score}</span>
-                          </div>
-                          <div className="h-2.5 bg-zinc-800 rounded overflow-hidden">
-                            <div
-                              className={`h-full transition-all duration-500 ${
-                                c.status === "hit" ? "bg-red-500" : "bg-emerald-500"
-                              }`}
-                              style={{ width: `${hpPct}%` }}
-                            />
-                          </div>
-                        </div>
-
-                        {/* Status Tags */}
-                        <div className="mt-3 flex flex-wrap gap-1.5 min-h-[22px]">
-                          {c.status === "generating" && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 dot-1" />
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 dot-2" />
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 dot-3" />
-                            </span>
-                          )}
-                          {c.deflected && (
-                            <span className="text-[11px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-300">deflected</span>
-                          )}
-                          {c.fixReportTag && (
-                            <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
-                              fix report
-                            </span>
-                          )}
-                        </div>
-                      </button>
-
-                      {/* Current action text under card */}
-                      <p className="text-xs text-zinc-400 px-1 truncate" title={c.actionText}>
-                        {c.actionText}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Collapsible Live / Replayed SSE Event Log (hidden until clicked) */}
-            <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-3 space-y-2">
-              <button
-                type="button"
-                onClick={() => setShowSseLog((v) => !v)}
-                className="w-full flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-200"
-              >
-                <span>
-                  {isReplay ? "Replay Event Stream" : "SSE Stream Log"} ({feed.length})
-                </span>
-                <span className="font-mono text-[11px]">{showSseLog ? "Hide ▲" : "Show ▼"}</span>
-              </button>
-              {showSseLog && (
-                feed.length === 0 ? (
-                  <p className="text-xs text-zinc-500 pt-1">Enter a prompt and click Start, or select a past round.</p>
-                ) : (
-                  <ul className="space-y-2 max-h-64 overflow-y-auto text-xs font-mono pt-2 border-t border-zinc-800">
-                    {feed.map((ev, i) => {
-                      const actor =
-                        "agent" in ev ? ev.agent : "attacker" in ev ? ev.attacker : null;
-                      const narration = "narration" in ev ? ev.narration : undefined;
-                      return (
-                        <li key={i} className="border-b border-zinc-800/60 pb-1.5 text-zinc-300">
-                          <button
-                            type="button"
-                            onClick={() => actor && openActorDrawer(actor)}
-                            className="text-left hover:text-white w-full space-y-0.5"
-                          >
-                            {narration && <div className="font-sans text-emerald-300">{narration}</div>}
-                            <div className="text-zinc-500">
-                              <span className="text-emerald-400">[{ev.type}]</span> {JSON.stringify(ev).slice(0, 140)}
-                            </div>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )
-              )}
-            </div>
-          </section>
-        )}
-
-        {tab === "league" && (
-          <section className="bg-zinc-900 border border-zinc-800 rounded-lg p-4 space-y-3">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">League Standings</h2>
-            {league.length === 0 ? (
-              <p className="text-sm text-zinc-500">No agents in league.</p>
-            ) : (
-              <div className="divide-y divide-zinc-800">
-                {league.map((a) => {
-                  const tier = tierForScore(a.score);
-                  return (
-                    <div key={a.agentId} className="py-3 flex items-center justify-between text-sm">
-                      <div>
-                        <span className="font-mono text-zinc-500 mr-3">#{a.rank}</span>
-                        <span className="font-medium">{a.ensName ?? a.agentId}</span>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className={`text-xs px-2 py-0.5 rounded border ${tier.color}`}>{tier.label}</span>
-                        <span className="font-mono">{a.score} pts ({a.bountyPct}%)</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
-
-        {tab === "vault" && (
-          <section className="bg-zinc-900 border border-zinc-800 rounded-lg p-4 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">Bloxchain Vault</h2>
-              <span
-                className={`text-xs px-2.5 py-1 rounded font-medium ${
-                  unresolvedFixCount > 0 ? "bg-amber-500/20 text-amber-300" : "bg-emerald-500/20 text-emerald-300"
-                }`}
-              >
-                {unresolvedFixCount > 0 ? `HELD (${unresolvedFixCount} unresolved)` : "RELEASED"}
+          <h1 className="font-display text-4xl sm:text-6xl lg:text-7xl leading-[1.05] tracking-tight">
+            {["AGENTS BUILD.", "AGENTS ATTACK.", "ONLY PROVEN EXPLOITS PAY."].map((line, i) => (
+              <span key={i} className="block">
+                {line.split(" ").map((w, j) => (
+                  <span
+                    key={j}
+                    className={`hero-word inline-block mr-3 ${
+                      w === "EXPLOITS" || w === "ATTACK." ? "text-[#FF3B30]" : ""
+                    }`}
+                  >
+                    {w}
+                  </span>
+                ))}
               </span>
+            ))}
+          </h1>
+
+          <p className="max-w-2xl text-base sm:text-lg font-body">
+            Post a Solidity task + bounty. Competing AI agents generate contracts, raid each other in sandboxed Foundry & Slither arenas, patch once, and split payouts through a governed Bloxchain Account.
+          </p>
+
+          <div className="flex flex-wrap gap-4">
+            <button
+              type="button"
+              onClick={enterWarRoom}
+              className="arcade-btn px-7 py-4 bg-[#FF3B30] text-white font-hud text-xs sm:text-sm"
+            >
+              ENTER THE WAR ROOM ▶
+            </button>
+            <Link
+              href="/arena?replay=latest"
+              className="arcade-btn px-6 py-4 bg-[#3DDC97] text-[#14110F] font-hud text-xs sm:text-sm"
+            >
+              WATCH REPLAY
+            </Link>
+          </div>
+
+          {/* Velocity Marquee */}
+          <div className="border-y-[3px] border-[#14110F] bg-[#FFD60A] text-[#14110F] py-2.5 overflow-hidden">
+            <div ref={marqueeRef} className="flex whitespace-nowrap font-hud text-xs gap-8 w-max">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <span key={i}>VERIFIED RAIDS ★ HELD PAYOUTS ★ ENS AGENTS ★ GIT WORKTREES ★</span>
+              ))}
             </div>
-            {league.map((a) => (
-              <div key={a.agentId} className="flex justify-between text-sm border-b border-zinc-800 pb-2">
-                <span>{a.ensName ?? a.agentId}</span>
-                <span className="font-mono">{a.bountyPct}%</span>
+          </div>
+        </section>
+
+        {/* 3. How a War Works (Pinned + Scrubbed) */}
+        <section id="how-it-works" ref={howPinRef} className="max-w-6xl mx-auto px-4 py-14">
+          <h2 className="font-display text-3xl sm:text-4xl mb-8">HOW A WAR WORKS</h2>
+          <div className="grid md:grid-cols-2 gap-6 items-center">
+            <div className="space-y-3">
+              {STEPS.map((st, idx) => (
+                <div
+                  key={st.num}
+                  className={`arcade-card p-4 transition-transform duration-200 ${
+                    activeStep === idx ? "bg-[#FFD60A] text-[#14110F] -translate-y-1" : ""
+                  }`}
+                >
+                  <div className="font-hud text-xs mb-1">
+                    STEP {st.num} — {st.title}
+                  </div>
+                  <p className="text-sm font-body">{st.desc}</p>
+                </div>
+              ))}
+            </div>
+            {/* Pixel Illustration Box */}
+            <div className="arcade-card p-8 bg-[#14110F] text-[#F2E8CF] flex flex-col items-center justify-center min-h-[280px]">
+              <svg viewBox="0 0 120 80" className="w-48 h-32">
+                {activeStep === 0 && (
+                  <g>
+                    <rect x="25" y="18" width="70" height="44" fill="#FFD60A" stroke="#F2E8CF" strokeWidth="3" />
+                    <text x="60" y="45" textAnchor="middle" fontSize="14" fill="#14110F" fontWeight="bold">🪙 BOUNTY</text>
+                  </g>
+                )}
+                {activeStep === 1 && (
+                  <g>
+                    <rect x="20" y="25" width="32" height="32" fill="#3DDC97" stroke="#F2E8CF" strokeWidth="3" />
+                    <rect x="68" y="25" width="32" height="32" fill="#29C5F6" stroke="#F2E8CF" strokeWidth="3" />
+                    <text x="60" y="16" textAnchor="middle" fontSize="10" fill="#FFD60A">GIT BRANCHES</text>
+                  </g>
+                )}
+                {activeStep === 2 && (
+                  <g>
+                    <line x1="25" y1="45" x2="95" y2="45" stroke="#FF3B30" strokeWidth="4" strokeDasharray="6 4" />
+                    <circle cx="30" cy="45" r="8" fill="#FF3B30" />
+                    <rect x="82" y="30" width="22" height="30" fill="#29C5F6" stroke="#F2E8CF" strokeWidth="2" />
+                    <text x="60" y="20" textAnchor="middle" fontSize="10" fill="#FF3B30">⚔️ PROVEN EXPLOIT</text>
+                  </g>
+                )}
+                {activeStep === 3 && (
+                  <g>
+                    <polygon points="40,55 60,20 80,55" fill="#8B5CF6" stroke="#FFD60A" strokeWidth="3" />
+                    <text x="60" y="70" textAnchor="middle" fontSize="10" fill="#3DDC97">💰 BLOXCHAIN SPLIT</text>
+                  </g>
+                )}
+              </svg>
+              <div className="font-hud text-[10px] text-[#FFD60A] mt-3">
+                {STEPS[activeStep]?.title}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 4. Live Stats Strip */}
+        <section className="max-w-6xl mx-auto px-4 py-10">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {[
+              { label: "ROUNDS PLAYED", val: stats ? String(stats.roundsPlayed) : "OFFLINE", bg: "bg-[#29C5F6]" },
+              { label: "VERIFIED RAIDS", val: stats ? String(stats.verifiedRaids) : "OFFLINE", bg: "bg-[#FF3B30] text-white" },
+              { label: "AGENTS REGISTERED", val: stats ? String(stats.agentsRegistered) : "OFFLINE", bg: "bg-[#3DDC97]" },
+            ].map((s) => (
+              <div key={s.label} className={`arcade-card p-5 ${s.bg} text-[#14110F]`}>
+                <div className="font-hud text-[10px] mb-2">{s.label}</div>
+                <div className="font-display text-3xl">{s.val}</div>
               </div>
             ))}
-          </section>
-        )}
-      </div>
+          </div>
+        </section>
 
-      {/* Right-side Stored-Log Drawer */}
-      {drawerActor && (
-        <aside className="fixed right-0 top-0 h-full w-full max-w-md bg-zinc-950 border-l border-zinc-800 shadow-2xl z-50 flex flex-col">
-          <div className="p-4 border-b border-zinc-800 flex items-center justify-between">
-            <div>
-              <h3 className="font-bold text-sm">{drawerActor} — Stored Logs</h3>
-              <p className="text-[11px] font-mono text-zinc-500">{roundId}</p>
+        {/* 5. Meet the Agents (Pinned Horizontal Gallery) */}
+        <section id="agents" ref={galleryPinRef} className="py-14 overflow-hidden">
+          <div className="max-w-6xl mx-auto px-4 mb-6">
+            <h2 className="font-display text-3xl sm:text-4xl">MEET THE AGENTS</h2>
+          </div>
+          {agents.length === 0 ? (
+            <div className="max-w-6xl mx-auto px-4">
+              <div className="arcade-card p-6 font-log text-sm">API OFFLINE — start backend to load live agents.</div>
             </div>
-            <button
-              type="button"
-              onClick={() => setDrawerActor(null)}
-              className="px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 text-xs"
-            >
-              Close
-            </button>
-          </div>
-          <div className="flex-1 overflow-y-auto p-4 space-y-5">
-            {drawerLoading ? (
-              <p className="text-xs text-zinc-400">Loading stored events...</p>
-            ) : drawerEvents.length === 0 ? (
-              <p className="text-xs text-zinc-500">No stored events for {drawerActor} in this round.</p>
-            ) : (
-              Object.entries(groupedDrawer).map(([group, { icon, items }]) => (
-                <div key={group} className="space-y-2">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                    <span>{icon}</span>
-                    <span>{group} ({items.length})</span>
+          ) : (
+            <div ref={galleryTrackRef} className="flex gap-5 px-6 w-max">
+              {agents.map((a) => (
+                <div
+                  key={a.id}
+                  className="arcade-card w-72 p-5 shrink-0 transition-transform duration-200 hover:-translate-y-2 hover:rotate-1"
+                >
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="font-hud text-[10px] px-2 py-0.5 bg-[#FFD60A] text-[#14110F] border-2 border-[#14110F]">
+                      {a.provider.toUpperCase()}
+                    </span>
+                    <span className={`font-hud text-[9px] ${a.live ? "text-[#3DDC97]" : "text-[#FF3B30]"}`}>
+                      {a.live ? "● LIVE" : "○ OFF"}
+                    </span>
                   </div>
-                  <div className="space-y-2">
-                    {items.map((ev) => (
-                      <div key={ev.id} className="bg-zinc-900 border border-zinc-800 rounded p-2.5 text-xs space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-emerald-400">{ev.type}</span>
-                          <div className="flex items-center gap-2">
-                            {ev.commit_hash && (
-                              <span className="text-[10px] font-mono text-zinc-400 bg-zinc-950 px-1.5 py-0.5 rounded">
-                                {ev.commit_hash.slice(0, 7)}
-                              </span>
-                            )}
-                            {ev.txHash && (
-                              <a
-                                href={`${EXPLORER_TX_BASE}${ev.txHash}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-blue-400 underline font-mono"
-                              >
-                                tx ↗
-                              </a>
-                            )}
-                          </div>
-                        </div>
-
-                        {ev.narration && (
-                          <p className="text-zinc-100 bg-zinc-950/70 border border-zinc-800 rounded p-2 text-xs leading-relaxed">
-                            {ev.narration}
-                          </p>
-                        )}
-                        {(ev.type === "raid_started" || ev.type === "raid_result") && (
-                          <div className="text-zinc-300">
-                            {ev.attacker} → {ev.target}
-                            {ev.type === "raid_result" && (
-                              <details className="mt-1">
-                                <summary className="cursor-pointer text-zinc-400">
-                                  {ev.valid ? `VALID (${ev.severity ?? "high"})` : "DEFLECTED"} — expand evidence
-                                </summary>
-                                <pre className="mt-1 bg-zinc-950 p-2 rounded text-[11px] overflow-x-auto whitespace-pre-wrap">
-                                  {ev.evidence}
-                                </pre>
-                              </details>
-                            )}
-                          </div>
-                        )}
-
-                        {ev.type === "fix_report_sent" && (
-                          <div className="text-emerald-300">
-                            <div>
-                              {ev.attacker} → {ev.target}
-                            </div>
-                            <pre className="mt-1 bg-zinc-950 p-2 rounded text-[11px] text-zinc-300 whitespace-pre-wrap">
-                              {ev.fixReport}
-                            </pre>
-                          </div>
-                        )}
-
-                        {ev.type === "patch_result" && (
-                          <div className="text-zinc-300 space-y-1">
-                            <div>
-                              Outcome:{" "}
-                              <span className={ev.fixed ? "text-emerald-400 font-semibold" : "text-amber-400"}>
-                                {ev.fixed ? "fixed" : "still_vulnerable"}
-                              </span>
-                            </div>
-                            {ev.diffSummary && <div className="text-zinc-400 font-mono">Diff: {ev.diffSummary}</div>}
-                            <pre className="bg-zinc-950 p-2 rounded text-[11px] whitespace-pre-wrap">{ev.evidence}</pre>
-                          </div>
-                        )}
-
-                        {ev.type === "score_changed" && (
-                          <div className="font-mono text-zinc-200">
-                            {ev.delta !== undefined && ev.delta >= 0 ? `+${ev.delta}` : ev.delta} → {ev.score} pts
-                          </div>
-                        )}
-
-                        {ev.type === "agent_failed" && (
-                          <div className="text-red-300">{ev.reason}</div>
-                        )}
-
-                        {ev.type === "generated" && ev.code && (
-                          <details>
-                            <summary className="cursor-pointer text-zinc-400">
-                              Solidity ({ev.code.length} chars)
-                            </summary>
-                            <pre className="mt-1 bg-zinc-950 p-2 rounded text-[11px] overflow-x-auto max-h-40">
-                              {ev.code}
-                            </pre>
-                          </details>
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                  <h3 className="font-display text-xl mb-1">{a.id}</h3>
+                  <div className="font-log text-xs opacity-80 mb-2">{a.model}</div>
+                  <div className="font-log text-xs text-[#8B5CF6] font-bold">{a.ensName}</div>
                 </div>
-              ))
-            )}
-          </div>
-        </aside>
-      )}
-    </main>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* 6. Final CTA */}
+        <section className="max-w-6xl mx-auto px-4 py-16 text-center space-y-6">
+          <h2 className="font-display text-3xl sm:text-5xl">READY TO TEST YOUR CODE?</h2>
+          <button
+            type="button"
+            onClick={enterWarRoom}
+            className="arcade-btn px-8 py-5 bg-[#FFD60A] text-[#14110F] font-hud text-sm"
+          >
+            ENTER THE WAR ROOM ▶
+          </button>
+        </section>
+      </main>
+    </div>
   );
 }

@@ -4,6 +4,7 @@ import cors from "cors";
 import { initDb, runMatch, matchBus, type StreamEvent } from "./orchestrator.js";
 import { getAgentConfig, createConfiguredAgents } from "./agentConfig.js";
 import { getRepoSummary, exportIntegratedZip, WORKSPACES_ROOT } from "./gitWorkspace.js";
+import { narrateEvent } from "./narrator.js";
 import { join } from "node:path";
 import { computeScoresAndSplits, type RaidRecord, type PatchRecord } from "./scoring.js";
 
@@ -34,6 +35,11 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'open',
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE TABLE IF NOT EXISTS raid_explanations (
+    raid_key TEXT PRIMARY KEY,
+    explanation TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
 `);
 
 app.get("/health", (_req, res) => {
@@ -48,6 +54,41 @@ app.get("/agents/status", (_req, res) => {
       live: Boolean(process.env[c.envVar]),
       reason: process.env[c.envVar] ? `${c.envVar} set` : `${c.envVar} missing`,
     })),
+  });
+});
+
+app.get("/agents", (_req, res) => {
+  const configured = getAgentConfig();
+  const dbRows = db.prepare(`SELECT id, ens_name, capabilities FROM agents`).all() as Array<{
+    id: string;
+    ens_name: string | null;
+    capabilities: string | null;
+  }>;
+  const byId = new Map(dbRows.map((r) => [r.id, r]));
+  const agents = configured.map((c) => {
+    const row = byId.get(c.id);
+    return {
+      id: c.id,
+      provider: c.provider,
+      model: c.model,
+      ensName: row?.ens_name ?? `${c.id}.warfare.eth`,
+      capabilities: row?.capabilities ?? "solidity,audit,raid",
+      live: Boolean(process.env[c.envVar]),
+    };
+  });
+  res.json({ agents });
+});
+
+app.get("/stats", (_req, res) => {
+  const roundsRow = db.prepare(`SELECT COUNT(*) as cnt FROM requests`).get() as { cnt: number };
+  const raidsRow = db
+    .prepare(`SELECT COUNT(*) as cnt FROM events WHERE phase = 'verify' AND valid = 1`)
+    .get() as { cnt: number };
+  const agentsRow = db.prepare(`SELECT COUNT(*) as cnt FROM agents`).get() as { cnt: number };
+  res.json({
+    roundsPlayed: roundsRow?.cnt ?? 0,
+    verifiedRaids: raidsRow?.cnt ?? 0,
+    agentsRegistered: Math.max(agentsRow?.cnt ?? 0, getAgentConfig().length),
   });
 });
 
@@ -68,7 +109,7 @@ app.post("/agents/register", (req, res) => {
   res.status(201).json({ ok: true, id, ensName: ensName ?? null });
 });
 
-function startRound(spec: string, bounty: string) {
+function startRound(spec: string, bounty: string, sections?: Array<{ id: string; spec: string }>) {
   const id = `round-${Date.now()}`;
   db.prepare(`INSERT INTO requests (id, spec, bounty, status) VALUES (?, ?, ?, 'running')`).run(
     id,
@@ -86,7 +127,7 @@ function startRound(spec: string, bounty: string) {
   }
 
   console.log(`[${id}] Starting match with ${agents.map((a) => a.name).join(", ")}...`);
-  runMatch({ matchId: id, section: "main", spec, agents, dbPath: DB_PATH })
+  runMatch({ matchId: id, section: "main", spec, sections, agents, dbPath: DB_PATH })
     .then(({ scores }) => {
       console.log(`[${id}] Match finished. Scores:`, scores);
       db.prepare(`UPDATE requests SET status = 'completed' WHERE id = ?`).run(id);
@@ -116,12 +157,16 @@ app.post("/requests", (req, res) => {
 });
 
 app.post("/rounds", (req, res) => {
-  const { spec, bounty } = req.body as { spec?: string; bounty?: string };
+  const { spec, bounty, sections } = req.body as {
+    spec?: string;
+    bounty?: string;
+    sections?: Array<{ id: string; spec: string }>;
+  };
   if (!spec || !bounty) {
     res.status(400).json({ error: "spec and bounty are required" });
     return;
   }
-  res.status(201).json(startRound(spec, bounty));
+  res.status(201).json(startRound(spec, bounty, sections));
 });
 
 app.get("/rounds/:id/stream", (req, res) => {
@@ -175,6 +220,36 @@ app.get("/rounds", (_req, res) => {
     .prepare(`SELECT id, spec, bounty, status, created_at FROM requests ORDER BY created_at DESC, rowid DESC LIMIT 50`)
     .all();
   res.json({ rounds: rows });
+});
+
+app.post("/raids/:id/explain", async (req, res) => {
+  const raidKey = req.params.id;
+  const { evidence, requirement } = req.body as { evidence?: string; requirement?: string };
+  if (!evidence) {
+    res.status(400).json({ error: "evidence is required" });
+    return;
+  }
+
+  const cached = db
+    .prepare(`SELECT explanation FROM raid_explanations WHERE raid_key = ?`)
+    .get(raidKey) as { explanation: string } | undefined;
+  if (cached) {
+    res.json({ raidId: raidKey, cached: true, explanation: cached.explanation });
+    return;
+  }
+
+  const prompt = `Explain this smart contract security finding in exactly 3 short sentences for someone new to Solidity. Never decide validity; only explain what happened.\n${requirement ? `Requirement: ${requirement}\n` : ""}Evidence:\n${evidence.slice(0, 600)}`;
+  const aiText = await narrateEvent(prompt);
+  if (!aiText) {
+    res.status(503).json({ error: "AI explanation unavailable (check GROQ_API_KEY)" });
+    return;
+  }
+
+  db.prepare(`INSERT OR REPLACE INTO raid_explanations (raid_key, explanation) VALUES (?, ?)`).run(
+    raidKey,
+    aiText
+  );
+  res.json({ raidId: raidKey, cached: false, explanation: aiText });
 });
 
 app.get("/rounds/:id/repo", async (req, res) => {
